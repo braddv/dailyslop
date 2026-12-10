@@ -669,6 +669,7 @@ function renderAll() {
     : `${state.data.instruments.length} instruments · ${state.data.source}`;
   renderMacroState();
   renderBreadth();
+  renderHighLowBreadth();
   renderLegend();
   renderRelationships();
   updateReplayUi();
@@ -745,3 +746,35 @@ window.addEventListener('resize', () => { if (state.data) renderChart(); });
 document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeDrawer(); });
 
 loadData();
+
+function renderHighLowBreadth() {
+  const result = HighLowBreadth.summarize(state.breadthData?.stocks || [], state.breadthData?.universeSize);
+  const summary = document.getElementById('highLowSummary');
+  const stats = document.getElementById('highLowStats');
+  const coverage = document.getElementById('highLowCoverage');
+  const lists = document.getElementById('highLowLists');
+  const sectors = document.getElementById('highLowSectors');
+  const escape = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  if (!result.covered) {
+    summary.textContent = '52-week range data is currently unavailable.';
+    stats.innerHTML = '<div class="breadth-error">Quotes without a complete reported session and 52-week range are excluded; unavailable counts are not zero.</div>';
+    coverage.textContent = `${result.total} constituents · no current-session range coverage yet. The next successful quote refresh will retry.`;
+    lists.innerHTML = ''; sectors.innerHTML = '';
+    return;
+  }
+  const net = result.net;
+  const tone = net > 0 ? 'positive' : net < 0 ? 'negative' : 'neutral';
+  const label = net > 0 ? 'Highs lead lows' : net < 0 ? 'Lows lead highs' : 'Highs and lows balanced';
+  summary.innerHTML = `<strong class="breadth-callout ${tone}">${label}</strong><span>Session range versus reported 52-week extremes; new records and ties are included.</span>`;
+  const ratio = result.lows.length ? result.ratio.toFixed(2) : result.highs.length ? 'No lows' : '—';
+  stats.innerHTML = `
+    <article class="breadth-stat advancing"><span>New 52-week highs</span><strong>${result.highs.length}</strong></article>
+    <article class="breadth-stat declining"><span>New 52-week lows</span><strong>${result.lows.length}</strong></article>
+    <article class="breadth-stat"><span>Net highs − lows</span><strong class="${tone}">${net > 0 ? '+' : ''}${net}</strong></article>
+    <article class="breadth-stat"><span>High / low ratio</span><strong>${ratio}</strong></article>
+    <article class="breadth-stat"><span>Range coverage</span><strong>${result.covered}/${result.total}</strong></article>`;
+  coverage.textContent = `${result.session} Eastern session · ${formatDate(result.asOf)} · ${state.breadthData.cacheFresh ? 'Fresh cache' : 'Fallback cache'} · ${result.missing} missing ranges · ${result.stale} older-session quotes excluded.`;
+  const tickerList = (rows, title) => `<details><summary>${title} · ${rows.length} ${rows.length === 1 ? 'stock' : 'stocks'}</summary><div class="high-low-tickers">${rows.map(row => `<a href="/sp500ad?pin=${encodeURIComponent(row.symbol)}" title="${escape(row.security || row.symbol)}">${escape(row.symbol)}</a>`).join('') || '<span>None among covered stocks.</span>'}</div></details>`;
+  lists.innerHTML = tickerList(result.highs, 'Inspect highs') + tickerList(result.lows, 'Inspect lows');
+  sectors.innerHTML = `<caption>Sector participation · covered constituents only</caption><thead><tr><th scope="col">Sector</th><th scope="col">Highs</th><th scope="col">Lows</th><th scope="col">Net</th><th scope="col">Covered</th></tr></thead><tbody>${result.sectors.map(row => `<tr><th scope="row">${escape(SECTOR_SHORT_NAMES[row.sector] || row.sector)}</th><td class="positive">${row.highs}</td><td class="negative">${row.lows}</td><td>${row.highs - row.lows}</td><td>${row.covered}</td></tr>`).join('')}</tbody>`;
+}

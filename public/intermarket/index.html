@@ -64,6 +64,19 @@
         <div class="sector-breadth-grid" id="sectorBreadthGrid"></div>
       </section>
 
+      <section class="high-low-panel" aria-labelledby="highLowTitle">
+        <div class="section-heading compact">
+          <div><p class="section-kicker">S&amp;P 500 · range expansion</p><h2 id="highLowTitle">New highs vs new lows</h2></div>
+          <p>52-week range · latest reported session</p>
+        </div>
+        <p id="highLowSummary" aria-live="polite">Loading 52-week high/low breadth…</p>
+        <div class="breadth-overview" id="highLowStats"></div>
+        <p class="high-low-coverage" id="highLowCoverage"></p>
+        <div class="high-low-lists" id="highLowLists"></div>
+        <div class="high-low-table-wrap"><table class="high-low-table" id="highLowSectors"></table></div>
+        <p class="high-low-note">Counts include stocks making or tying their reported 52-week high or low during the session. A stock can hit both. Missing or older-session quotes are excluded. This live snapshot does not move with replay or return-period controls.</p>
+      </section>
+
       <section class="radar-panel" aria-labelledby="radarTitle">
         <div class="section-heading">
           <div>
@@ -147,6 +160,7 @@
       <div id="drawerContent"></div>
     </aside>
 
+    <script src="/shared/high-low-breadth.js"></script>
     <script src="/intermarket/app.js"></script>
   </body>
 </html>
