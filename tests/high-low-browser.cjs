@@ -1,0 +1,16 @@
+const {chromium}=require('playwright');
+const {spawn}=require('node:child_process');
+const assert=require('node:assert/strict');
+(async()=>{const server=spawn('python3',['-m','http.server','5197','--directory','public'],{cwd:'/workspace/scratch/high-low-breadth',stdio:'ignore'});let browser;try{
+ for(let i=0;i<30;i++){try{await fetch('http://localhost:5197/intermarket/');break;}catch{await new Promise(r=>setTimeout(r,100));}}
+ browser=await chromium.launch({executablePath:'/usr/bin/chromium',headless:true,args:['--no-sandbox']});const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const asOf='2026-12-09T21:00:00Z',now=Date.parse(asOf)/1000,series=Array.from({length:60},(_,i)=>[now-(59-i)*86400,100+i]);
+ const macro={success:true,asOf,cacheFresh:true,source:'test fixture',instruments:[{symbol:'SPY',name:'S&P 500',group:'Equities',currentPrice:159,changePercent:1,perf1w:2,perf1m:4,perf3m:6,replayDaily:series,replayDay15m:series,replayWeekHourly:series,trend:{label:'Rising'}}],relationships:[],macroState:{summary:'Test macro fixture',cards:[]},failures:[]};
+ const stock=(symbol,r)=>({symbol,security:'Test '+symbol,sector:'Information Technology',currentPrice:90,changePercent:1,highLow52w:{high:100,low:40,sessionHigh:90,sessionLow:60,asOf,...r},replayDaily:series});
+ let stocks=[stock('HIGH',{sessionHigh:100}),stock('LOW',{sessionLow:40}),stock('NEUTRAL',{}),{symbol:'MISSING'}];
+ await page.route('**/api/**',r=>r.fulfill({json:r.request().url().includes('sector-ad')?{asOf,cacheFresh:true,stocks,benchmarks:[]}:macro}));await page.goto('http://localhost:5197/intermarket/');await page.waitForFunction(()=>document.querySelector('#highLowCoverage')?.textContent.includes('3/4')||document.querySelector('#highLowStats')?.textContent.includes('3/4'));
+ assert((await page.locator('#highLowStats').innerText()).includes('3/4'));await page.getByText('Inspect highs · 1 stock',{exact:true}).click();assert.equal(await page.locator('#highLowLists a').first().getAttribute('href'),'/sp500ad?pin=HIGH');await page.locator('#highLowTitle').scrollIntoViewIfNeeded();await page.screenshot({path:'/workspace/scratch/high-low-breadth/high-low-desktop.png'});
+ const before=await page.locator('#highLowStats').innerText();await page.locator('#metricToggle [data-metric="perf1w"]').click();assert.equal(await page.locator('#highLowStats').innerText(),before);
+ await page.setViewportSize({width:390,height:844});await page.locator('#highLowTitle').scrollIntoViewIfNeeded();await page.screenshot({path:'/workspace/scratch/high-low-breadth/high-low-mobile.png'});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ stocks=[{symbol:'MISSING'}];await page.reload();await page.waitForFunction(()=>document.querySelector('#highLowSummary')?.textContent.includes('unavailable'));assert(!(await page.locator('#highLowStats').innerText()).includes('New 52-week highs\n0'));assert.deepEqual(errors,[]);console.log('Browser passed: counts/coverage, expand ticker links, independent return controls, desktop/mobile width, missing-data state, and no JS errors. Quote fixtures used.');
+ }finally{await browser?.close();server.kill();}})();

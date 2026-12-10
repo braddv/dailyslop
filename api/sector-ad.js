@@ -1,3 +1,4 @@
+const { extractHighLowRange, newestHighLowRange } = require('./_lib/high-low-range');
 const { readSharedCache, writeSharedCache } = require('./_lib/cache');
 const seedData = require('../public/sp500ad/data/sector-ad.json');
 const smallCapSeedData = require('../public/smallcaps/data/universe.json');
@@ -5,7 +6,7 @@ const smallCapSeedData = require('../public/smallcaps/data/universe.json');
 const qqqSeedData = require('../public/qqq/data/universe.json');
 
 const DAILY_CACHE_KEY = 'sector_ad_yahoo_daily_v3';
-const INTRADAY_CACHE_KEY = 'sector_ad_yahoo_intraday_v5';
+const INTRADAY_CACHE_KEY = 'sector_ad_yahoo_intraday_v6';
 const DAILY_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const INTRADAY_MARKET_TTL_MS = 10 * 60 * 1000;
 const INTRADAY_OFF_HOURS_TTL_MS = 12 * 60 * 60 * 1000;
@@ -408,6 +409,7 @@ function buildDailyResponse(config) {
         changePercent,
         marketCap: Number.isFinite(meta.marketCap) ? meta.marketCap : stock.seedMarketCap,
         portfolioWeight: stock.portfolioWeight,
+        highLow52w: extractHighLowRange(meta),
         perf1w: calcPerf(currentPrice, timestamps, closes, 7),
         perf1m: calcPerf(currentPrice, timestamps, closes, 30),
         perf3m: calcPerf(currentPrice, timestamps, closes, 90),
@@ -463,6 +465,7 @@ function buildIntradayResponse(config) {
     ],
     stocks: universe.map((stock) => ({
       symbol: stock.symbol,
+      highLow52w: extractHighLowRange(dayResult.sparkMap.get(stock.yahooSymbol)?.response?.[0]?.meta),
       replayDay15m: buildReplayPoints(
         dayResult.sparkMap.get(stock.yahooSymbol)?.response?.[0] || null,
         15 * 60
@@ -525,6 +528,7 @@ function mergeQuoteRow(stock, live = {}) {
   const dailyCloses = (stock.replayDaily || []).map((point) => point[1]);
   return {
     ...stock,
+    highLow52w: newestHighLowRange(stock.highLow52w, live.highLow52w),
     currentPrice,
     change,
     changePercent,
@@ -542,7 +546,7 @@ function mergeQuoteRow(stock, live = {}) {
   };
 }
 
-function mergePayloads(daily, intraday, cacheFresh) {
+function mergePayloads(daily, intraday, cacheFresh, universeSize) {
   const intradayBySymbol = new Map(
     (intraday.stocks || []).map((stock) => [stock.symbol, stock])
   );
@@ -557,6 +561,7 @@ function mergePayloads(daily, intraday, cacheFresh) {
   );
   return {
     ...daily,
+    universeSize,
     asOf: intraday.asOf || daily.asOf,
     failures: [...(daily.failures || []), ...(intraday.failures || [])],
     sectors: buildSectorSummary(stocks),
@@ -619,6 +624,9 @@ module.exports = async function handler(req, res) {
     await writeSharedCache(config.intradayCacheKey, intraday, 2 * DAY_MS);
   } else if (!intradayFresh) {
     intraday = await readSharedCache(config.intradayCacheKey, 2 * DAY_MS);
+    if (config.name === 'sp500' && !hasValidIntraday(intraday, config)) {
+      intraday = await readSharedCache('sector_ad_yahoo_intraday_v5', 2 * DAY_MS);
+    }
     if (!hasValidIntraday(intraday, config)) {
       intraday = { asOf: daily.asOf, failures: [], stocks: [] };
     }
@@ -639,6 +647,6 @@ module.exports = async function handler(req, res) {
   daily = applySeedMarketCaps(daily, config);
 
   return res.status(200).json(
-    mergePayloads(daily, intraday, dailyFresh && intradayFresh)
+    mergePayloads(daily, intraday, dailyFresh && intradayFresh, config.seed.stocks.length)
   );
 };
