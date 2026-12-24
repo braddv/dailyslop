@@ -64,6 +64,7 @@ const longNegativeConfluenceList = document.getElementById("longNegativeConfluen
 const workspaceNavButtons = document.querySelectorAll(".workspace-nav-btn");
 const marketReplayView = document.getElementById("marketReplayView");
 const actionBoardView = document.getElementById("actionBoardView");
+const marketContextStrip = document.getElementById("marketContextStrip");
 const regimeMonitor = document.getElementById("regimeMonitor");
 const newAccelerationList = document.getElementById("newAccelerationList");
 const confirmedLeadersList = document.getElementById("confirmedLeadersList");
@@ -127,6 +128,8 @@ let activeActionDetail = null;
 let actionBoardSide = "bullish";
 let actionHistoryData = null;
 let actionHistoryLimit = 0;
+let liveMarketContext = null;
+let marketContextLoading = false;
 let drawerHistoryLoaded = false;
 let signalHistoryData = null;
 let selectedHistorySession = null;
@@ -135,6 +138,11 @@ const actionPeriodRowsCache = new Map();
 const watchlistSymbols = new Set();
 const watchlistActionSignals = new Map();
 const watchlistConfluence = new Map();
+const factorMomentumBySymbol = new Map();
+const factorDetailBySymbol = new Map();
+const factorDetailPromises = new Map();
+let factorMomentumAsOf = null;
+let factorMomentumPromise = null;
 const WATCHLIST_KEY = `${APP_CONFIG.universe}-watchlist-v1`;
 
 const REPLAY_PERIODS = {
@@ -471,7 +479,7 @@ function updateSubhead() {
     return;
   }
   if (appView === "watchlist") {
-    metricSubhead.textContent = "Personal signal and trend monitor for your watched S&P 500 stocks.";
+    metricSubhead.textContent = `Personal signal and trend monitor for your watched ${APP_CONFIG.broadLabel} stocks.`;
     return;
   }
   let base = METRICS[selectedMetric]?.subhead || "";
@@ -915,7 +923,7 @@ function buildChart(stocks) {
         ? `<div>${REPLAY_PERIODS[replayPeriod].label} replay ${formatPerf(getReplayValue(stock, replayFrames[replayFrameIndex]))}</div>`
         : "";
       const weightLine = Number.isFinite(stock.sp500Weight)
-        ? `<div>${stock.symbol === APP_CONFIG.broadSymbol ? "Benchmark" : `${APP_CONFIG.broadLabel} weight`} ${stock.symbol === APP_CONFIG.broadSymbol ? "100%" : `${stock.sp500Weight.toFixed(1)}%`}</div>`
+        ? `<div>${stock.symbol === APP_CONFIG.broadSymbol ? "Benchmark" : (APP_CONFIG.weightLabel || `${APP_CONFIG.broadLabel} weight`)} ${stock.symbol === APP_CONFIG.broadSymbol ? "100%" : `${stock.sp500Weight.toFixed(1)}%`}</div>`
         : "";
       return `
         <div><strong>${displayStockLabel(stock)}</strong>${stock.isSubIndustry ? "" : ` • ${stock.security}`}</div>
@@ -1842,6 +1850,26 @@ function rankActionCandidates(rows) {
   });
 }
 
+function factorConfirmation(symbol, bucketKey) {
+  const factor = factorMomentumBySymbol.get(symbol);
+  if (!factor) return null;
+  const bullish = ['acceleration', 'leaders', 'pullback', 'breakout'].includes(bucketKey);
+  const positive = factor.decile <= 2 || (factor.isTrending && factor.trendDirection > 0);
+  const negative = factor.decile >= 9 || (factor.isTrending && factor.trendDirection < 0);
+  const aligned = bullish ? positive : negative;
+  const opposed = bullish ? negative : positive;
+  return { key: aligned ? 'confirmed' : opposed ? 'opposed' : 'mixed', label: aligned ? 'Factor confirmed' : opposed ? 'Factor opposed' : 'Factor mixed', factor };
+}
+
+function renderFactorConfirmation(symbol, bucketKey) {
+  const context = factorConfirmation(symbol, bucketKey);
+  if (!context) return '';
+  const score = Number.isFinite(context.factor.momentumScore)
+    ? `${context.factor.momentumScore >= 0 ? '+' : ''}${(context.factor.momentumScore * 100).toFixed(1)}% residual score`
+    : 'Residual momentum';
+  return `<small class="factor-confirmation ${context.key}" title="FactorsToday Base + Sector residual momentum${factorMomentumAsOf ? ` · ${factorMomentumAsOf}` : ''}">${context.label} · D${context.factor.decile || '--'} · ${score}</small>`;
+}
+
 function renderActionBucket(target, rows, scoreLabel, bucketKey) {
   if (!target) return;
   if (!rows.length) {
@@ -1858,6 +1886,7 @@ function renderActionBucket(target, rows, scoreLabel, bucketKey) {
           ? row.stock.subIndustry || row.stock.sector
           : row.stock.sector}</small>
         <small class="sector-designation ${row.sectorAlignment?.key || "specific"}" title="Sector alignment affects candidate order">${row.relativeClassification || ""}</small>
+        ${renderFactorConfirmation(row.symbol, bucketKey)}
       </span>
           <span class="action-relative-strength">
             ${(row.relativeStrength || []).map((context) => `
@@ -1911,7 +1940,7 @@ function renderActionBuckets(
     // Synthesizing historical snapshots on the client evaluates every period
     // several extra times. Avoid that heavyweight fallback for the SmallCap
     // 600; its change-based buckets should be driven by shared server history.
-    if (renderUi && APP_CONFIG.universe !== "smallcaps") seedHistoricalActionHistory(key);
+    if (renderUi && APP_CONFIG.universe === "sp500") seedHistoricalActionHistory(key);
     const history = readActionHistory();
     const signalAsOf = currentSignalAsOf();
     priorSnapshots = (Array.isArray(history[key]) ? history[key] : [])
@@ -2615,6 +2644,121 @@ function renderLatestDrawerSignals(stock, actionRow = null) {
   `;
 }
 
+function leadershipQualityForSector(stock) {
+  if (!stock?.isBenchmark || stock.symbol === APP_CONFIG.broadSymbol || !stock.sector) return null;
+  const metric = replayActive
+    ? { label: REPLAY_PERIODS[replayPeriod]?.label || 'Replay', value: (item) => getReplayValue(item, replayFrames[replayFrameIndex]) }
+    : ['changePercent', 'perf1w', 'perf1m', 'perf3m'].includes(selectedMetric)
+      ? { label: METRICS[selectedMetric].label, value: (item) => Number(item[selectedMetric]) }
+      : { label: '1D', value: (item) => Number(item.changePercent) };
+  const spy = lastBenchmarks.find((item) => item.symbol === APP_CONFIG.broadSymbol);
+  const benchmarkReturn = metric.value(spy);
+  return {
+    label: metric.label,
+    result: window.DailySlopLeadershipQuality?.calculateLeadershipQuality({
+      benchmarkReturn,
+      groupReturn: metric.value(stock),
+      members: lastStocks
+        .filter((member) => member.sector === stock.sector)
+        .map((member) => ({ returnValue: metric.value(member), marketCap: member.marketCap })),
+    }) || null,
+  };
+}
+
+function renderSectorLeadershipQuality(stock) {
+  const quality = leadershipQualityForSector(stock);
+  if (!quality?.result) return '';
+  const result = quality.result;
+  return `
+    <section class="bubble-detail-section leadership-quality-section">
+      <div class="bubble-detail-heading">
+        <h3>Leadership quality</h3>
+        <span>${quality.label} horizon</span>
+      </div>
+      <div class="leadership-quality-summary">
+        <strong class="${result.classification.toLowerCase()}">${result.classification}</strong>
+        <span>${Math.round(result.participation)}% of constituents outperforming ${APP_CONFIG.broadSymbol}</span>
+      </div>
+      <div class="action-detail-grid">
+        <div><small>Sector vs ${APP_CONFIG.broadSymbol}</small><strong class="${result.relativeReturn >= 0 ? 'positive' : 'negative'}">${formatPerf(result.relativeReturn)}</strong></div>
+        <div><small>Cap vs equal weight</small><strong class="${result.weightingGap >= 0 ? 'positive' : 'negative'}">${formatPerf(result.weightingGap)}</strong></div>
+        <div><small>Participation</small><strong>${Math.round(result.participation)}%</strong></div>
+        <div><small>Top-5 move share</small><strong>${Math.round(result.topFiveShare)}%</strong></div>
+      </div>
+    </section>
+  `;
+}
+
+function loadingFactorContext() {
+  return `<section class="bubble-detail-section factor-detail-section"><div class="bubble-detail-heading"><h3>Factor context</h3><span>FactorsToday</span></div><p class="bubble-detail-empty">Loading factor exposures and specific risk…</p></section>`;
+}
+
+function factorLoadingRows(payload) {
+  const candidates = [payload?.loadings, payload?.data?.loadings, payload?.data, payload];
+  const rows = candidates.find(Array.isArray) || [];
+  return rows.map((row) => ({ name: row.factorName || row.factor_name || row.factor || row.name || row.display_name, value: Number(row.beta ?? row.loading ?? row.exposure ?? row.value) }))
+    .filter((row) => row.name && Number.isFinite(row.value)).sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+}
+
+function renderStockFactorContext(stock) {
+  if (stock.isBenchmark || stock.isSubIndustry) return '';
+  const details = factorDetailBySymbol.get(stock.symbol);
+  const residual = factorMomentumBySymbol.get(stock.symbol);
+  if (!details) return loadingFactorContext();
+  const loadings = factorLoadingRows(details.loadings).slice(0, 5);
+  const volatility = details.specificVolatility || {};
+  const specificVol = Number(volatility.specific_vol_annual ?? volatility.specificVolAnnual);
+  const rSquared = Number(details.loadings?.[0]?.rSquared ?? volatility.r_squared);
+  return `
+    <section class="bubble-detail-section factor-detail-section">
+      <div class="bubble-detail-heading"><h3>Factor context</h3><span>FactorsToday${factorMomentumAsOf ? ` · ${factorMomentumAsOf}` : ''}</span></div>
+      <div class="factor-detail-summary">
+        <div><small>Residual momentum</small><strong>${residual?.decile ? `Decile ${residual.decile}` : '--'}</strong></div>
+        <div><small>Residual score</small><strong>${Number.isFinite(residual?.momentumScore) ? formatPerf(residual.momentumScore * 100) : '--'}</strong></div>
+        <div><small>Specific volatility</small><strong>${Number.isFinite(specificVol) ? `${(specificVol * 100).toFixed(1)}%` : '--'}</strong></div>
+        <div><small>Base + Sector R²</small><strong>${Number.isFinite(rSquared) ? `${(rSquared * 100).toFixed(0)}%` : '--'}</strong></div>
+      </div>
+      ${loadings.length ? `<div class="factor-loading-list">${loadings.map((row) => `<span>${row.name}<strong>${row.value >= 0 ? '+' : ''}${row.value.toFixed(2)}</strong></span>`).join('')}</div>` : `<p class="bubble-detail-empty">Factor loadings unavailable for this ticker.</p>`}
+      <a class="factor-source-link" href="https://www.factorstoday.com/" target="_blank" rel="noopener">View FactorsToday methodology ↗</a>
+    </section>`;
+}
+
+async function loadFactorDetails(symbol) {
+  if (!symbol || factorDetailBySymbol.has(symbol)) return;
+  if (factorDetailPromises.has(symbol)) return factorDetailPromises.get(symbol);
+  const request = fetch(`/api/factors?tickers=${encodeURIComponent(symbol)}`)
+    .then(readApiJson)
+    .then((payload) => factorDetailBySymbol.set(symbol, payload.details?.[symbol] || { loadings: null, specificVolatility: null }))
+    .catch(() => factorDetailBySymbol.set(symbol, { loadings: null, specificVolatility: null }))
+    .finally(() => {
+      factorDetailPromises.delete(symbol);
+      if (activeActionDetail?.stock?.symbol === symbol && actionDrawer && !actionDrawer.hidden) renderSharedDrawerContent(activeActionDetail.stock, activeActionDetail);
+    });
+  factorDetailPromises.set(symbol, request);
+  return request;
+}
+
+async function loadResidualMomentum() {
+  if (factorMomentumPromise) return factorMomentumPromise;
+  const symbols = [...new Set(lastStocks
+    .filter((stock) => !stock.isBenchmark && !stock.isSubIndustry)
+    .map((stock) => stock.symbol)
+    .filter(Boolean))];
+  const query = new URLSearchParams({ residual: 'true' });
+  if (symbols.length) query.set('symbols', symbols.join(','));
+  factorMomentumPromise = fetch(`/api/factors?${query}`)
+    .then(readApiJson)
+    .then((payload) => {
+      const residual = payload.residualMomentum || {};
+      factorMomentumAsOf = residual.asOfDate || null;
+      factorMomentumBySymbol.clear();
+      Object.entries(residual.byTicker || {}).forEach(([symbol, row]) => factorMomentumBySymbol.set(symbol, row));
+      if (appView === 'action' && lastStocks.length) renderConfluenceScanner();
+      if (activeActionDetail?.stock && actionDrawer && !actionDrawer.hidden) renderSharedDrawerContent(activeActionDetail.stock, activeActionDetail);
+    }).catch(() => null).finally(() => { factorMomentumPromise = null; });
+  return factorMomentumPromise;
+}
+
 function renderSharedDrawerContent(
   stock,
   { parentSubIndustry = null, actionRow = null, parentActionRow = null } = {}
@@ -2657,6 +2801,8 @@ function renderSharedDrawerContent(
       </div>
     ` : ""}
     ${renderLatestDrawerSignals(stock, actionRow)}
+    ${renderStockFactorContext(stock)}
+    ${renderSectorLeadershipQuality(stock)}
     <div class="action-detail-grid bubble-metric-grid">
       <div><small>1D</small><strong class="${(stock.changePercent || 0) >= 0 ? "positive" : "negative"}">${formatPerf(stock.changePercent)}</strong></div>
       <div><small>1W</small><strong class="${(stock.perf1w || 0) >= 0 ? "positive" : "negative"}">${formatPerf(stock.perf1w)}</strong></div>
@@ -2675,6 +2821,8 @@ function openSharedDrawer(stock, options = {}) {
   actionDrawer.hidden = false;
   actionDrawerBackdrop.hidden = false;
   document.body.classList.add("drawer-open");
+  if (!stock.isBenchmark && !stock.isSubIndustry) loadFactorDetails(stock.symbol);
+  loadResidualMomentum();
   const availableSessions = preferredDrawerHistoryData()?.sessions?.length || 0;
   if (availableSessions < 20 && actionHistoryLimit < 20 && !drawerHistoryLoaded) {
     loadSignalHistory("drawer");
@@ -2910,6 +3058,95 @@ function regimeAverage(value) {
   return `${number >= 0 ? "+" : ""}${number.toFixed(2)}%`;
 }
 
+function signedContextValue(value, suffix = "%", digits = 1) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "--";
+  return `${number >= 0 ? "+" : ""}${number.toFixed(digits)}${suffix}`;
+}
+
+function renderMarketContext() {
+  if (!marketContextStrip || appView !== "action") return;
+  const saved = actionHistoryData?.marketContexts?.[0]?.context || null;
+  if (!liveMarketContext && !saved) {
+    const message = marketContextLoading
+      ? "Loading live market context…"
+      : "Live macro context is temporarily unavailable.";
+    marketContextStrip.innerHTML = `<div class="market-context-loading">${message}</div>`;
+    return;
+  }
+  const regimes = actionHistoryData?.regimes || [];
+  const marketRegime = regimes.find((row) => row.scope_key === "market");
+  const liveCards = new Map(
+    (liveMarketContext?.macroState?.cards || []).map((card) => [card.id, card])
+  );
+  const breadthStocks = lastStocks.filter((stock) => Number.isFinite(Number(stock.changePercent)));
+  const advancers = breadthStocks.filter((stock) => Number(stock.changePercent) > 0).length;
+  const breadthPercent = breadthStocks.length ? (advancers / breadthStocks.length) * 100 : null;
+  const leadingSector = lastBenchmarks
+    .filter((row) => row.symbol !== APP_CONFIG.broadSymbol && Number.isFinite(Number(row.changePercent)))
+    .sort((left, right) => Number(right.changePercent) - Number(left.changePercent))[0];
+  const instruments = new Map(
+    (liveMarketContext?.instruments || saved?.instruments || []).map((row) => [row.symbol, row])
+  );
+  const vixMove = instruments.get("^VIX")?.changePercent;
+  const tenYearMove = Number(instruments.get("^TNX")?.change) * 100;
+  const riskTone = liveCards.get("risk")?.value || saved?.riskTone || "Unavailable";
+  const ratesTone = liveCards.get("rates")?.value || saved?.ratesTone || "Unavailable";
+  const breadthDisplay = Number.isFinite(breadthPercent)
+    ? `${Math.round(breadthPercent)}% advancing`
+    : Number.isFinite(saved?.breadth?.percentAdvancing)
+      ? `${Math.round(saved.breadth.percentAdvancing)}% advancing`
+      : "Unavailable";
+  const leaderLabel = leadingSector
+    ? `${leadingSector.sector} ${signedContextValue(leadingSector.changePercent)}`
+    : saved?.leadingSectors?.[0]
+      ? `${saved.leadingSectors[0].sector} ${signedContextValue(saved.leadingSectors[0].changePercent)}`
+      : "Unavailable";
+  const pressure = [
+    Number.isFinite(Number(vixMove)) ? `VIX ${signedContextValue(vixMove)}` : null,
+    Number.isFinite(tenYearMove) ? `10Y ${signedContextValue(tenYearMove, " bp")}` : null,
+  ].filter(Boolean).join(" · ") || ratesTone;
+  const contextTime = liveMarketContext?.asOf || saved?.snapshotAt || null;
+  marketContextStrip.className = `market-context-strip ${regimeClassName(riskTone)}`;
+  marketContextStrip.innerHTML = `
+    <div class="market-context-heading">
+      <div>
+        <p class="momentum-kicker">Live market context</p>
+        <p>${liveMarketContext?.macroState?.summary || saved?.summary || "Current cross-asset conditions"}</p>
+      </div>
+      <a href="/intermarket">View Macro Radar →</a>
+    </div>
+    <div class="market-context-metrics">
+      <span><small>Regime</small><strong>${marketRegime?.regime || saved?.overallRegime || "Awaiting snapshot"}</strong></span>
+      <span><small>Risk tone</small><strong>${riskTone}</strong></span>
+      <span><small>Breadth</small><strong>${breadthDisplay}</strong></span>
+      <span><small>Leading sector</small><strong>${leaderLabel}</strong></span>
+      <span><small>Pressure</small><strong>${pressure}</strong></span>
+    </div>
+    <small class="market-context-asof">${contextTime ? `Live data ${formatDate(contextTime)}` : "Saved point-in-time context"}</small>
+  `;
+}
+
+async function loadMarketContext() {
+  if (!marketContextStrip || liveMarketContext || marketContextLoading) {
+    renderMarketContext();
+    return;
+  }
+  marketContextLoading = true;
+  renderMarketContext();
+  try {
+    const response = await fetch("/api/intermarket");
+    const data = await readApiJson(response);
+    if (!response.ok) throw new Error(data.error || `Macro context unavailable (${response.status})`);
+    liveMarketContext = data;
+  } catch (error) {
+    console.warn("Market context unavailable:", error.message);
+  } finally {
+    marketContextLoading = false;
+    renderMarketContext();
+  }
+}
+
 function renderRegimeMonitor() {
   if (!regimeMonitor || appView !== "action") return;
   const regimes = actionHistoryData?.regimes || [];
@@ -3038,7 +3275,10 @@ async function loadSignalHistory(scope = appView === "action" ? "action" : "hist
 
 function renderConfluenceScanner(watchlistOnly = false) {
   if (!confluenceScanner || !negativeConfluenceScanner) return;
-  if (!watchlistOnly) renderRegimeMonitor();
+  if (!watchlistOnly) {
+    renderMarketContext();
+    renderRegimeMonitor();
+  }
   const visibleUniverse = watchlistOnly ? lastStocks : getBaseScanUniverse();
   const available = visibleUniverse.length >= 2;
   const actionBoardBullish = appView === "action" && actionBoardSide === "bullish";
@@ -3185,6 +3425,7 @@ function setAppView(view) {
   if (showActionBoard) {
     stopReplay();
     updateSubhead();
+    loadMarketContext();
     if (actionHistoryData) {
       renderConfluenceScanner();
     } else {
@@ -3585,10 +3826,22 @@ async function loadData(forceRefresh = false) {
     lastStocks = data.stocks || [];
     lastBenchmarks = data.benchmarks || [];
     lastSubIndustries = buildSubIndustryStocks(lastStocks);
+    loadResidualMomentum();
     actionPeriodRowsCache.clear();
     populateTickerSearch();
+    const requestedPin = new URLSearchParams(window.location.search).get("pin")?.trim().toUpperCase();
+    if (requestedPin && lastStocks.some((stock) => stock.symbol === requestedPin)) {
+      pinnedSymbols.add(requestedPin);
+      tickerSearchInput.value = requestedPin;
+      tickerSearchStatus.textContent = `Pinned ${requestedPin} from Market Playbook.`;
+    }
     buildReplayTimeline();
-    if (appView === "watchlist") renderWatchlist();
+    // Signal history and market data load independently. If history wins the
+    // race, the Action Board renders before a stock universe exists and exits
+    // early. Re-render the complete scanner when market data becomes ready so
+    // the board cannot remain blank because of request timing.
+    if (appView === "action") renderConfluenceScanner();
+    else if (appView === "watchlist") renderWatchlist();
     else buildChart(lastStocks);
 
     if (data.failures && data.failures.length) {

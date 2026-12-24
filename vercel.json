@@ -1,10 +1,35 @@
 {
+  "outputDirectory": "public",
   "cleanUrls": true,
   "trailingSlash": false,
   "rewrites": [
     {
+      "source": "/api/qqq",
+      "destination": "/api/sector-ad?universe=qqq"
+    },
+    {
+      "source": "/api/qqq-signal-history",
+      "destination": "/api/smallcap-signal-history?universe=qqq"
+    },
+    {
       "source": "/api/:path*",
       "destination": "/api/:path*"
+    },
+    {
+      "source": "/qqq",
+      "destination": "/public/qqq/index.html"
+    },
+    {
+      "source": "/qqq/:path*",
+      "destination": "/public/qqq/:path*"
+    },
+    {
+      "source": "/magus",
+      "destination": "/public/magus/index.html"
+    },
+    {
+      "source": "/magus/:path*",
+      "destination": "/public/magus/:path*"
     },
     {
       "source": "/sp500ad",
@@ -21,6 +46,86 @@
     {
       "source": "/smallcaps/:path*",
       "destination": "/public/smallcaps/:path*"
+    },
+    {
+      "source": "/intermarket",
+      "destination": "/public/intermarket/index.html"
+    },
+    {
+      "source": "/intermarket/:path*",
+      "destination": "/public/intermarket/:path*"
+    },
+    {
+      "source": "/regime",
+      "destination": "/public/regime/index.html"
+    },
+    {
+      "source": "/regime/:path*",
+      "destination": "/public/regime/:path*"
+    },
+    {
+      "source": "/rotation",
+      "destination": "/public/rotation/index.html"
+    },
+    {
+      "source": "/rotation/:path*",
+      "destination": "/public/rotation/:path*"
+    },
+    {
+      "source": "/sectoral-balances",
+      "destination": "/public/sectoral-balances/index.html"
+    },
+    {
+      "source": "/sectoral-balances/:path*",
+      "destination": "/public/sectoral-balances/:path*"
+    },
+    {
+      "source": "/playbook",
+      "destination": "/public/playbook/index.html"
+    },
+    {
+      "source": "/playbook/:path*",
+      "destination": "/public/playbook/:path*"
+    },
+    {
+      "source": "/godley",
+      "destination": "/public/godley/index.html"
+    },
+    {
+      "source": "/godley/:path*",
+      "destination": "/public/godley/:path*"
+    },
+    {
+      "source": "/job-guarantee",
+      "destination": "/public/job-guarantee/index.html"
+    },
+    {
+      "source": "/job-guarantee/:path*",
+      "destination": "/public/job-guarantee/:path*"
+    },
+    {
+      "source": "/job-bank-atlas",
+      "destination": "/public/job-bank-atlas/index.html"
+    },
+    {
+      "source": "/job-bank-atlas/:path*",
+      "destination": "/public/job-bank-atlas/:path*"
+    },
+    {
+      "source": "/phoenix-public-mobility",
+      "destination": "/public/phoenix-public-mobility/index.html"
+    },
+    {
+      "source": "/phoenix-public-mobility/:path*",
+      "destination": "/public/phoenix-public-mobility/:path*"
+    },
+    {
+      "source": "/alchemy",
+      "destination": "/public/alchemy/index.html"
+    },
+    {
+      "source": "/alchemy/:path*",
+      "destination": "/public/alchemy/:path*"
     },
     {
       "source": "/slop",
@@ -59,7 +164,10 @@
     {
       "source": "/dailyslop.mp4",
       "headers": [
-        { "key": "Content-Type", "value": "video/mp4" }
+        {
+          "key": "Content-Type",
+          "value": "video/mp4"
+        }
       ]
     }
   ],
@@ -68,5 +176,6 @@
       "memory": 1024,
       "maxDuration": 60
     }
-  }
+  },
+  "buildCommand": "npm run build"
 }

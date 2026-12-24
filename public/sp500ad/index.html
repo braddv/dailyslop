@@ -47,6 +47,10 @@
         <button class="workspace-nav-btn" type="button" data-app-view="watchlist">
           Watchlist <span class="workspace-nav-count" id="watchlistNavCount">0</span>
         </button>
+        <a class="workspace-nav-link" href="/intermarket">Macro Radar ↗</a>
+        <a class="workspace-nav-link" href="/rotation">Sector Rotation ↗</a>
+        <a class="workspace-nav-link" href="/sectoral-balances">Sectoral Flows ↗</a>
+        <a class="workspace-nav-link" href="/playbook">Playbook ↗</a>
       </nav>
 
       <section class="controls">
@@ -229,6 +233,9 @@
           full-market signal set by market-cap group, sector ETFs, market-cap-weighted
           subsectors, or sector drill-down.
         </p>
+      </section>
+      <section class="market-context-strip" id="marketContextStrip" aria-label="Current market context">
+        <div class="market-context-loading">Loading live market context…</div>
       </section>
       <section class="regime-monitor" id="regimeMonitor" aria-label="Observed market regime">
         <div class="regime-monitor-loading">Loading the latest observed regime…</div>
@@ -429,6 +436,7 @@
       </div>
     </aside>
 
+    <script src="/shared/leadership-quality.js"></script>
     <script src="/sp500ad/app.js"></script>
   </body>
 </html>
