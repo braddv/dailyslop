@@ -5,7 +5,8 @@ name: Capture daily market signals
 
 on:
   schedule:
-    # Run both UTC candidates; the local-time gate handles daylight saving.
+    # Scheduled runs may start late. Skip only the pre-14:00 DST companion;
+    # captures at or after 14:00 Eastern use the existing idempotent upserts.
     - cron: "0 18,19 * * 1-5"
   workflow_dispatch:
 
@@ -35,7 +36,8 @@ jobs:
       - name: Check Eastern snapshot window
         id: window
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "$(TZ=America/New_York date +%H)" == "14" ]]; then
+          eastern_hour="$(TZ=America/New_York date +%H)"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] || (( 10#${eastern_hour} >= 14 )); then
             echo "capture=true" >> "$GITHUB_OUTPUT"
           else
             echo "capture=false" >> "$GITHUB_OUTPUT"
