@@ -2,6 +2,7 @@ import qqqHistoryHandler from "./_lib/qqq-signal-history.js";
 import { neon } from "@neondatabase/serverless";
 import { buildSignalSnapshot } from "./_lib/signals.js";
 import { dailyCapturePlan, requireCurrentCaptureCutoff } from "./_lib/capture-session.js";
+import { handleSignalBackfill } from "./_lib/signal-backfill.js";
 
 const sql = process.env.DATABASE_URL ? neon(process.env.DATABASE_URL) : null;
 const OUTCOME_RESULT_LIMIT = 5000;
@@ -523,6 +524,16 @@ export default async function handler(req, res) {
   }
   try {
     const mode = String(req.query?.mode || "").toLowerCase();
+    if (mode === "historical-backfill") {
+      const result = await handleSignalBackfill(req, {
+        sql, universe: "smallcap", authorized, ensureSchemaReady,
+        finalize: async () => {
+          const outcomes = await refreshSignalOutcomes(true);
+          return { outcomesRefreshed: outcomes.refreshed };
+        },
+      });
+      return res.status(result.status).json(result.body);
+    }
     if (mode === "capture") {
       const result = await capture(req);
       return res.status(result.status).json(result.body);
