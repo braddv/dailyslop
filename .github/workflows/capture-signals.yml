@@ -5,9 +5,9 @@ name: Capture daily market signals
 
 on:
   schedule:
-    # Scheduled runs may start late. Skip only the pre-14:00 DST companion;
-    # captures at or after 14:00 Eastern use the existing idempotent upserts.
-    - cron: "0 18,19 * * 1-5"
+    # Run 15 minutes after the target to allow the 15m bar to arrive. Skip
+    # the pre-14:00 DST companion; the API guards session dates and retries.
+    - cron: "15 18,19 * * 1-5"
   workflow_dispatch:
 
 permissions: {}
