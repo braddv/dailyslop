@@ -1,6 +1,7 @@
 import { neon } from "@neondatabase/serverless";
 import { buildSignalSnapshot } from "./_lib/signals.js";
 import { dailyCapturePlan, requireCurrentCaptureCutoff } from "./_lib/capture-session.js";
+import { handleSignalBackfill } from "./_lib/signal-backfill.js";
 import {
   buildHistoricalRegimeBackfill,
   buildRegimeRecords,
@@ -469,13 +470,15 @@ async function materializeRegimeSnapshot(snapshotAt) {
   return records;
 }
 
-async function backfillMissingRegimes() {
+async function backfillMissingRegimes(recomputeFrom = null) {
   const missing = await sql`
     SELECT r.snapshot_at
     FROM signal_runs r
     LEFT JOIN signal_regimes g
       ON g.snapshot_at = r.snapshot_at AND g.scope_key = 'market'
-    WHERE g.snapshot_at IS NULL
+    WHERE g.snapshot_at IS NULL OR (
+      ${recomputeFrom}::timestamptz IS NOT NULL AND r.snapshot_at >= ${recomputeFrom}::timestamptz
+    )
     ORDER BY r.snapshot_at ASC
   `;
   if (!missing.length) return { snapshotsBackfilled: 0, recordsSaved: 0 };
@@ -1000,6 +1003,17 @@ export default async function handler(req, res) {
   }
   try {
     const mode = String(req.query?.mode || "").toLowerCase();
+    if (mode === "historical-backfill") {
+      const result = await handleSignalBackfill(req, {
+        sql, universe: "sp500", authorized, ensureSchemaReady,
+        finalize: async (from) => {
+          const outcomes = await refreshSignalOutcomes(true);
+          const regimes = await backfillMissingRegimes(from);
+          return { outcomesRefreshed: outcomes.refreshed, regimesSaved: regimes.recordsSaved };
+        },
+      });
+      return res.status(result.status).json(result.body);
+    }
     if (mode === "capture") {
       const result = await capture(req);
       return res.status(result.status).json(result.body);

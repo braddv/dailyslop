@@ -1,0 +1,31 @@
+name: Restore November–December 2026 market signals
+
+# The initial merge runs the authorized historical repair once. Re-runs preserve
+# existing sessions and the repaired Dec 24 snapshot, and can resume on failure.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/backfill-signals.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-market-signal-capture
+  cancel-in-progress: false
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Replay and restore approved sessions
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: node scripts/backfill-signals.mjs
