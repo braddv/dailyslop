@@ -108,3 +108,20 @@ and return remain null rather than shifting to a later observation or becoming
 zero. Yahoo point-in-time close prices are used consistently. Split-like price
 discontinuities are conservatively marked `suspected_corporate_action` and
 excluded from comparisons instead of applying a guessed adjustment factor.
+
+## Daily signal capture session
+
+All three universes (S&P 500, QQQ and SmallCap) share the U.S. regular equity
+session guard. The workflow runs at 18:15/19:15 UTC; the Eastern-time gate keeps
+the correct DST candidate and permits late runners. The snapshot is still the
+2 p.m. Eastern bar (1 p.m. on standard exchange early closes). Standard exchange
+holidays and weekends skip without fetching or writing snapshots. If the feed is
+stale or the exact intended bar is missing, capture fails rather than writing
+the prior trading session or a partial cutoff. An unscheduled market closure
+with no target bar also fails safely; the calendar rules do not predict
+unscheduled closures.
+
+A capture uses only prior snapshots from dates strictly before the target
+Eastern session. Same-cutoff retries therefore calculate identical signal
+buckets for the same input data and earlier history. Existing records are upserted
+as before; this guard does not repair previously captured rows.

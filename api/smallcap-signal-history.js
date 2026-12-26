@@ -1,6 +1,7 @@
 import qqqHistoryHandler from "./_lib/qqq-signal-history.js";
 import { neon } from "@neondatabase/serverless";
-import { buildSignalSnapshot, historicalCutoffs } from "./_lib/signals.js";
+import { buildSignalSnapshot } from "./_lib/signals.js";
+import { dailyCapturePlan, requireCurrentCaptureCutoff } from "./_lib/capture-session.js";
 
 const sql = process.env.DATABASE_URL ? neon(process.env.DATABASE_URL) : null;
 const OUTCOME_RESULT_LIMIT = 5000;
@@ -390,26 +391,12 @@ function authorized(req) {
     req.headers.authorization === `Bearer ${process.env.CRON_SECRET}`;
 }
 
-function newYorkTime(date = new Date()) {
-  const values = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", {
-      timeZone: "America/New_York",
-      weekday: "short",
-      hour: "2-digit",
-      hourCycle: "h23",
-    }).formatToParts(date).map((part) => [part.type, part.value])
-  );
-  return {
-    weekday: values.weekday,
-    hour: Number(values.hour),
-  };
-}
-
-async function priorSnapshots(limit = 5) {
+async function priorSnapshotsBefore(snapshotAt, limit = 5) {
   const rows = await sql`
     WITH recent AS (
       SELECT snapshot_at
       FROM smallcap_signal_runs
+      WHERE snapshot_at < ${snapshotAt}
       ORDER BY snapshot_at DESC
       LIMIT ${limit}
     )
@@ -434,14 +421,14 @@ async function priorSnapshots(limit = 5) {
 
 async function capture(req) {
   if (!authorized(req)) return { status: 401, body: { error: "Unauthorized" } };
-  const ny = newYorkTime();
-  if (["Sat", "Sun"].includes(ny.weekday) || ny.hour < 14) {
-    return { status: 200, body: { skipped: true, reason: "Before the daily 2 PM snapshot window" } };
+  const plan = dailyCapturePlan();
+  if (plan.skipReason) {
+    return { status: 200, body: { skipped: true, reason: plan.skipReason } };
   }
   const payload = await fetchMarketPayload(req, true);
-  const cutoffs = historicalCutoffs(payload, 1, 14);
-  if (!cutoffs.length) throw new Error("No eligible 2 PM market sessions found");
-  const prior = await priorSnapshots();
+  const cutoffs = [requireCurrentCaptureCutoff(payload, plan)];
+  await ensureSchemaReady();
+  const prior = await priorSnapshotsBefore(plan.priorBefore);
   let saved = 0;
   for (const cutoff of cutoffs) {
     const result = buildSignalSnapshot(payload, cutoff, prior);
@@ -535,12 +522,12 @@ export default async function handler(req, res) {
     return res.status(503).json({ error: "DATABASE_URL is not configured" });
   }
   try {
-    await ensureSchemaReady();
     const mode = String(req.query?.mode || "").toLowerCase();
     if (mode === "capture") {
       const result = await capture(req);
       return res.status(result.status).json(result.body);
     }
+    await ensureSchemaReady();
     if (req.method !== "GET") return res.status(405).json({ error: "Method Not Allowed" });
     return res.status(200).json(await history(req));
   } catch (error) {
