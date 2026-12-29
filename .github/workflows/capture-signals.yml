@@ -9,6 +9,13 @@ on:
     # the pre-14:00 DST companion; the API guards session dates and retries.
     - cron: "15 18,19 * * 1-5"
   workflow_dispatch:
+  # Smoke-test scheduler changes on main using the same authenticated capture
+  # path. Before 2 p.m. ET the window still skips; after it, completed
+  # snapshots are protected by the shared capture lease.
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/capture-signals.yml'
 
 permissions: {}
 
