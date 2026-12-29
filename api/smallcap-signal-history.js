@@ -1,3 +1,4 @@
+import { withCaptureLease } from "./_lib/capture-lease.js";
 import qqqHistoryHandler from "./_lib/qqq-signal-history.js";
 import { neon } from "@neondatabase/serverless";
 import { buildSignalSnapshot } from "./_lib/signals.js";
@@ -373,6 +374,9 @@ async function persistSnapshot(rows, sourceAsOf, kind) {
 }
 
 function requestOrigin(req) {
+  // Vercel cron can arrive via a deployment hostname protected from
+  // server-to-server fetches. Use the same public production origin as GitHub.
+  if (process.env.VERCEL_ENV === "production") return "https://dailyslop.ai";
   const host = req.headers["x-forwarded-host"] || req.headers.host;
   const protocol = req.headers["x-forwarded-proto"] || (String(host).includes("localhost") ? "http" : "https");
   return `${protocol}://${host}`;
@@ -426,9 +430,22 @@ async function capture(req) {
   if (plan.skipReason) {
     return { status: 200, body: { skipped: true, reason: plan.skipReason } };
   }
+  return withCaptureLease({
+    sql, universe: "smallcap", plan, ensureSchemaReady,
+    countRows: async (snapshotAt) => {
+      const [row] = await sql`SELECT COUNT(*) AS count FROM smallcap_signal_snapshots WHERE snapshot_at = ${snapshotAt}`;
+      return Number(row?.count || 0);
+    },
+    repairDerived: async () => {
+      await refreshSignalOutcomes(true);
+    },
+    run: () => captureNewSnapshot(req, plan),
+  });
+}
+
+async function captureNewSnapshot(req, plan) {
   const payload = await fetchMarketPayload(req, true);
   const cutoffs = [requireCurrentCaptureCutoff(payload, plan)];
-  await ensureSchemaReady();
   const prior = await priorSnapshotsBefore(plan.priorBefore);
   let saved = 0;
   for (const cutoff of cutoffs) {

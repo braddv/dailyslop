@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { dailyCapturePlan, requireCurrentCaptureCutoff } from "../api/_lib/capture-session.js";
+import { withCaptureLease } from "../api/_lib/capture-lease.js";
 import { buildSignalSnapshot } from "../api/_lib/signals.js";
 
 const seconds = (iso) => Date.parse(iso) / 1000;
@@ -84,12 +85,35 @@ function readHandler(path, bindings) {
   return vm.runInNewContext(source + "\nhandler;", bindings, { filename: path });
 }
 
-function harness(universe, now, payload, priorRows = []) {
+function harness(universe, now, payload, priorRows = [], { failAfterSave = false } = {}) {
   const calls = { queries: [], fetches: [], saved: [] };
   let stored = [...priorRows];
+  const leases = new Map();
   const sql = async (strings, ...params) => {
     const query = strings.join("?").replace(/\s+/g, " ").trim();
     calls.queries.push({ query, params });
+    if (/^INSERT INTO daily_signal_capture_leases/.test(query)) {
+      const [universe, snapshotAt, token] = params;
+      const key = universe + snapshotAt;
+      if (leases.has(key)) return [];
+      leases.set(key, { token, completed_at: null });
+      return [{ lease_token: token }];
+    }
+    if (/^SELECT completed_at FROM daily_signal_capture_leases/.test(query)) {
+      return [leases.get(params[0] + params[1])].filter(Boolean);
+    }
+    if (/^UPDATE daily_signal_capture_leases/.test(query)) {
+      leases.get(params[0] + params[1]).completed_at = now;
+      return [];
+    }
+    if (/^DELETE FROM daily_signal_capture_leases/.test(query)) {
+      leases.delete(params[0] + params[1]);
+      return [];
+    }
+    if (/^SELECT COUNT\(\*\) AS count FROM .*signal_snapshots WHERE snapshot_at =/.test(query)) {
+      return [{ count: stored.filter((row) => row.snapshot_at === params[0]).length }];
+    }
+
     if (/^WITH recent AS \( SELECT snapshot_at FROM .*_?signal_runs/.test(query)
         && query.includes("JOIN recent r USING (snapshot_at)") &&
         query.includes("s.positive_short")) {
@@ -97,6 +121,10 @@ function harness(universe, now, payload, priorRows = []) {
       const before = params[0];
       return stored.filter((row) => row.snapshot_at < before)
         .sort((a, b) => a.snapshot_at.localeCompare(b.snapshot_at));
+    }
+    if (failAfterSave && calls.saved.length && query.startsWith("SELECT MAX(snapshot_at) AS snapshot_at")) {
+      failAfterSave = false;
+      throw new Error("Injected outcome refresh failure");
     }
     if (/^INSERT INTO .*signal_snapshots/.test(query)) {
       const rows = JSON.parse(params[0]);
@@ -106,10 +134,11 @@ function harness(universe, now, payload, priorRows = []) {
     }
     return []; // schema/outcome queries are no-op fixtures, never real writes
   };
+  sql.transaction = async (queries) => Promise.all(queries);
   const bindings = {
     neon: () => sql,
     dailyCapturePlan: () => planAt(now),
-    requireCurrentCaptureCutoff, buildSignalSnapshot,
+    requireCurrentCaptureCutoff, buildSignalSnapshot, withCaptureLease,
     process: { env: { DATABASE_URL: "mock", VERCEL: "1", VERCEL_ENV: "production", CRON_SECRET: "test" } },
     console: { error() {} },
     fetch: async (url) => {
@@ -128,7 +157,7 @@ function harness(universe, now, payload, priorRows = []) {
       bindings
     );
   }
-  const invoke = async () => {
+  const invoke = async (authorization = "Bearer test") => {
     const res = {
       setHeader() {},
       status(code) { this.code = code; return this; },
@@ -136,7 +165,7 @@ function harness(universe, now, payload, priorRows = []) {
     };
     await handler({
       method: "GET", query: { mode: "capture", ...(universe === "qqq" ? { universe } : {}) },
-      headers: { host: "localhost", authorization: "Bearer test" },
+      headers: { host: "localhost", authorization },
     }, res);
     return res;
   };
@@ -162,8 +191,8 @@ for (const universe of ["sp500", "qqq", "smallcap"]) {
       const res = await invoke();
       assert.equal(res.code, 500);
       assert.match(res.body.error, /Missing current-session capture bar/);
-      assert.equal(calls.queries.length, 0);
       assert.equal(calls.saved.length, 0);
+      assert.ok(calls.queries.some(({ query }) => query.startsWith("DELETE FROM daily_signal_capture_leases")));
     }
   });
 
@@ -177,7 +206,7 @@ for (const universe of ["sp500", "qqq", "smallcap"]) {
     assert.equal(calls.saved.length, 1);
   });
 
-  test(`${universe}: late early-close capture and same-session retry write the same scores`, async () => {
+  test(`${universe}: late early-close capture saves once and same-session retry skips`, async () => {
     const now = "2026-12-24T22:27:00Z";
     const plan = planAt(now);
     const priorRows = ["2026-12-22T19:00:00.000Z", "2026-12-23T19:00:00.000Z", "2026-12-24T17:45:00.000Z"]
@@ -191,12 +220,79 @@ for (const universe of ["sp500", "qqq", "smallcap"]) {
     for (const res of [first, retry]) {
       assert.equal(res.code, 200, JSON.stringify(res.body));
       assert.deepEqual(res.body.sessions, ["2026-12-24T18:00:00.000Z"]);
-      assert.equal(res.body.rowsSaved, 12);
     }
-    assert.equal(calls.saved.length, 2);
-    assert.deepEqual(calls.saved[1], calls.saved[0]);
+    assert.equal(first.body.rowsSaved, 12);
+    assert.equal(retry.body.rowsSaved, 0);
+    assert.equal(retry.body.existingRows, 12);
+    assert.equal(retry.body.skipped, true);
+    assert.equal(calls.saved.length, 1);
     const priorQueries = calls.queries.filter(({ query }) => query.includes("WHERE snapshot_at < ?"));
-    assert.equal(priorQueries.length, 2);
+    assert.equal(priorQueries.length, 1);
     assert.ok(priorQueries.every(({ params }) => params[0] === "2026-12-24T05:00:00.000Z"));
+  });
+}
+
+for (const universe of ["sp500", "qqq", "smallcap"]) {
+  test(`${universe}: concurrent triggers cannot both write; retry confirms saved count`, async () => {
+    const now = "2026-12-28T21:23:00Z";
+    const plan = planAt(now);
+    const { invoke, calls } = harness(universe, now, payloadAt(plan.cutoff));
+    const [a,b] = await Promise.all([invoke(), invoke()]);
+    assert.deepEqual([a.code,b.code].sort(), [200,409]);
+    assert.equal(calls.saved.length, 1);
+    const retry = await invoke();
+    assert.equal(retry.body.existingRows, 12);
+    assert.equal(calls.saved.length, 1);
+  });
+
+  test(`${universe}: existing snapshot without lease is preserved without fetching live prices`, async () => {
+    const now = "2026-12-28T21:23:00Z";
+    const plan = planAt(now);
+    const priorRows = [{ snapshot_at: cutoffISO(plan), symbol: "OLD" }];
+    const { invoke, calls } = harness(universe, now, payloadAt(plan.cutoff), priorRows);
+    const res = await invoke();
+    assert.equal(res.code, 200, JSON.stringify(res.body));
+    assert.equal(res.body.existingRows, 1);
+    assert.equal(calls.saved.length, 0);
+    assert.equal(calls.fetches.length, 0);
+  });
+}
+
+test("Vercel backup uses three authenticated existing capture routes after the target in both timezones", () => {
+  const config = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  const expected = {
+    "/api/cron-sp500-capture": "/api/signal-history?mode=capture",
+    "/api/cron-qqq-capture": "/api/smallcap-signal-history?universe=qqq&mode=capture",
+    "/api/cron-smallcap-capture": "/api/smallcap-signal-history?mode=capture",
+  };
+  for (const [path, destination] of Object.entries(expected)) {
+    assert.equal(config.crons.find((job) => job.path === path)?.schedule, "23 20 * * 1-5");
+    assert.equal(config.rewrites.find((rule) => rule.source === path)?.destination, destination);
+    assert.ok(config.rewrites.findIndex((rule) => rule.source === path) <
+      config.rewrites.findIndex((rule) => rule.source === "/api/:path*"));
+  }
+  assert.equal(cutoffISO(planAt("2026-12-28T20:23:00Z")), "2026-12-28T19:00:00.000Z");
+  assert.equal(cutoffISO(planAt("2026-08-10T20:23:00Z")), "2026-08-10T18:00:00.000Z");
+});
+
+for (const universe of ["sp500", "qqq", "smallcap"]) {
+  test(`${universe}: cron routes require the existing bearer secret before SQL`, async () => {
+    const now = "2026-12-28T21:23:00Z";
+    const { calls, invoke } = harness(universe, now, payloadAt(planAt(now).cutoff));
+    assert.equal((await invoke("Bearer wrong")).code, 401);
+    assert.equal(calls.queries.length, 0);
+    assert.equal(calls.fetches.length, 0);
+  });
+
+  test(`${universe}: failed derived refresh can retry without rewriting prices`, async () => {
+    const now = "2026-12-28T21:23:00Z";
+    const { calls, invoke } = harness(universe, now, payloadAt(planAt(now).cutoff), [], { failAfterSave: true });
+    const first = await invoke();
+    assert.equal(first.code, 500, JSON.stringify(first.body));
+    assert.equal(calls.saved.length, 1);
+    const retry = await invoke();
+    assert.equal(retry.code, 200, JSON.stringify(retry.body));
+    assert.equal(retry.body.existingRows, 12);
+    assert.equal(calls.saved.length, 1);
   });
 }

@@ -4,6 +4,18 @@
   "trailingSlash": false,
   "rewrites": [
     {
+      "source": "/api/cron-sp500-capture",
+      "destination": "/api/signal-history?mode=capture"
+    },
+    {
+      "source": "/api/cron-qqq-capture",
+      "destination": "/api/smallcap-signal-history?universe=qqq&mode=capture"
+    },
+    {
+      "source": "/api/cron-smallcap-capture",
+      "destination": "/api/smallcap-signal-history?mode=capture"
+    },
+    {
       "source": "/api/qqq",
       "destination": "/api/sector-ad?universe=qqq"
     },
@@ -177,5 +189,19 @@
       "maxDuration": 60
     }
   },
-  "buildCommand": "npm run build"
+  "buildCommand": "npm run build",
+  "crons": [
+    {
+      "path": "/api/cron-sp500-capture",
+      "schedule": "23 20 * * 1-5"
+    },
+    {
+      "path": "/api/cron-qqq-capture",
+      "schedule": "23 20 * * 1-5"
+    },
+    {
+      "path": "/api/cron-smallcap-capture",
+      "schedule": "23 20 * * 1-5"
+    }
+  ]
 }
