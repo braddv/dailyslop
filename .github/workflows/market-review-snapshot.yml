@@ -1,0 +1,39 @@
+name: DailySlop market review snapshot
+on:
+  schedule:
+    # Fifteen minutes before and ten after regular/early US equity close.
+    # Script selects the matching Eastern-time windows, holidays, and DST.
+    - cron: '45 16 * * 1-5'
+    - cron: '45 17 * * 1-5'
+    - cron: '10 17 * * 1-5'
+    - cron: '10 18 * * 1-5'
+    - cron: '45 19 * * 1-5'
+    - cron: '45 20 * * 1-5'
+    - cron: '10 20 * * 1-5'
+    - cron: '10 21 * * 1-5'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/market-review-snapshot.yml'
+      - 'scripts/market-review-snapshot.mjs'
+      - 'tests/market-review-snapshot.test.mjs'
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    name: Publish market review snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/market-review-snapshot.test.mjs
+      - name: Fetch public data and print report
+        env:
+          REPORT_CRON: ${{ github.event.schedule }}
+        run: node scripts/market-review-snapshot.mjs
